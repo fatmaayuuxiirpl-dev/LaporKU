@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { supabasePublic } from "@/lib/supabase";
+import { loginAdminAction } from "../login/actions";
 
 type RawLaporanRow = Record<string, unknown> & {
   id: string | number;
@@ -27,8 +28,6 @@ type LaporanAdminItem = {
 
 const ADMIN_EMAIL =
   process.env.NEXT_PUBLIC_ADMIN_EMAIL || "admin@laporku.sch.id";
-const ADMIN_PASSWORD =
-  process.env.NEXT_PUBLIC_ADMIN_PASSWORD || "AdminLaporKu123";
 
 function normalisasiStatus(raw: unknown): "baru" | "diproses" | "selesai" {
   const val = String(raw ?? "").toLowerCase();
@@ -74,7 +73,10 @@ export default function AdminPage() {
   async function ambilDataLaporan() {
     setLoadingLaporan(true);
     try {
-      const { data } = await supabasePublic.from("laporan").select("*");
+      const { data, error } = await supabasePublic.from("laporan").select("*");
+      if (error) {
+        setInfoMsg(`Gagal memuat laporan: ${error.message}`);
+      }
       const rows = Array.isArray(data) ? (data as RawLaporanRow[]) : [];
 
       const mapped: LaporanAdminItem[] = rows.map((row, idx) => ({
@@ -175,25 +177,22 @@ export default function AdminPage() {
         }
       }
 
-      const normId = cleanId.toLowerCase();
-      const cocokId =
-        normId === ADMIN_EMAIL.toLowerCase() ||
-        normId === "admin" ||
-        normId === "petugas";
-
-      if (cocokId && password === ADMIN_PASSWORD) {
+      const res = await loginAdminAction(cleanId, password);
+      if (res.ok) {
+        const label = res.user || cleanId;
         setIsAuthenticated(true);
-        setUserLabel(cleanId);
+        setUserLabel(label);
         if (typeof window !== "undefined") {
           window.sessionStorage.setItem("laporku_admin_logged_in", "true");
-          window.sessionStorage.setItem("laporku_admin_user", cleanId);
+          window.sessionStorage.setItem("laporku_admin_user", label);
         }
         await ambilDataLaporan();
         return;
       }
 
       setErrorMsg(
-        "Email/username atau password salah. Silakan periksa kembali."
+        res.message ||
+          "Email/username atau password salah. Silakan periksa kembali."
       );
     } finally {
       setSubmitting(false);
@@ -243,7 +242,7 @@ export default function AdminPage() {
 
     if (error) {
       setLaporanList(prev);
-      setInfoMsg("Gagal memperbarui status laporan.");
+      setInfoMsg(`Gagal memperbarui status laporan: ${error.message}`);
       return;
     }
 
@@ -263,7 +262,7 @@ export default function AdminPage() {
 
     if (error) {
       setLaporanList(prev);
-      setInfoMsg(`Gagal menghapus laporan ${kode}.`);
+      setInfoMsg(`Gagal menghapus laporan ${kode}: ${error.message}`);
       return;
     }
 
@@ -272,7 +271,7 @@ export default function AdminPage() {
 
   if (checkingSession) {
     return (
-      <div className="mx-auto max-w-md rounded-3xl border border-pink-200 bg-white p-8 text-center text-sm font-semibold text-rose-950/75 shadow-2xs">
+      <div className="mx-auto max-w-md rounded-3xl border border-pink-200 bg-white p-8 text-center text-sm font-semibold text-rose-950/75 shadow-xs">
         Memeriksa sesi petugas...
       </div>
     );
@@ -314,7 +313,7 @@ export default function AdminPage() {
                 autoComplete="username"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="admin atau admin@laporku.sch.id"
+                placeholder={`admin atau ${ADMIN_EMAIL}`}
                 className="mt-1.5 w-full rounded-xl border border-pink-200 bg-pink-50/40 px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-900/45 focus:border-pink-400 focus:bg-white focus:outline-hidden"
               />
             </div>
@@ -361,10 +360,10 @@ export default function AdminPage() {
             </button>
 
             <div className="rounded-2xl border border-pink-200 bg-pink-50/75 p-3.5 text-xs text-rose-950/75">
-              <p className="font-bold text-rose-950">Kredensial Default:</p>
+              <p className="font-bold text-rose-950">Akun Petugas:</p>
               <p className="mt-0.5 font-mono text-[11px] text-rose-900">
-                Username: <span className="font-bold">admin</span> • Password:{" "}
-                <span className="font-bold">{ADMIN_PASSWORD}</span>
+                Username: <span className="font-bold">admin</span> • Password
+                dari <span className="font-bold">ADMIN_PASSWORD</span>
               </p>
             </div>
 
@@ -479,7 +478,7 @@ export default function AdminPage() {
           {laporanList.map((item) => (
             <article
               key={item.id}
-              className="flex flex-col justify-between gap-4 rounded-2xl border border-pink-200 bg-white p-5 shadow-2xs lg:flex-row lg:items-center"
+              className="flex flex-col justify-between gap-4 rounded-2xl border border-pink-200 bg-white p-5 shadow-xs lg:flex-row lg:items-center"
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">

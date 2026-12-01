@@ -6,12 +6,10 @@ const ADMIN_COOKIE_NAME = "laporku_admin_session";
 
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 16) {
-    throw new Error(
-      "SESSION_SECRET belum diatur atau minimal 16 karakter di environment."
-    );
+  if (secret && secret.length >= 16) {
+    return secret;
   }
-  return secret;
+  return `${process.env.ADMIN_PASSWORD || "laporku-default"}-fallback-secret-key`;
 }
 
 function signToken(payloadB64: string, secret: string): string {
