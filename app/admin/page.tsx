@@ -1,314 +1,542 @@
+"use client";
+
+import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { supabasePublic } from "@/lib/supabase";
 
-export const dynamic = "force-dynamic";
-
-type KategoriInfo = {
-  id: string;
-  nama: string;
-  slug: string;
+type RawLaporanRow = Record<string, unknown> & {
+  id: string | number;
+  kode?: string | null;
+  kode_laporan?: string | null;
+  judul?: string | null;
+  deskripsi?: string | null;
+  lokasi?: string | null;
+  status?: string | null;
+  created_at?: string | null;
 };
 
-type AdminLaporanRow = {
+type LaporanAdminItem = {
   id: string;
-  kode_laporan: string;
+  kode: string;
   judul: string;
+  deskripsi: string;
   lokasi: string;
-  status: "baru" | "diproses" | "selesai" | string;
-  jumlah_dukungan: number | null;
-  created_at: string;
-  kategori?: KategoriInfo | KategoriInfo[] | null;
+  status: "baru" | "diproses" | "selesai";
+  createdAt: string;
 };
 
-function getKategoriNama(kategori: AdminLaporanRow["kategori"]): string {
-  if (!kategori) return "Fasilitas Sekolah";
-  if (Array.isArray(kategori)) {
-    return kategori[0]?.nama ?? "Fasilitas Sekolah";
-  }
-  return kategori.nama ?? "Fasilitas Sekolah";
+const ADMIN_EMAIL =
+  process.env.NEXT_PUBLIC_ADMIN_EMAIL || "admin@laporku.sch.id";
+const ADMIN_PASSWORD =
+  process.env.NEXT_PUBLIC_ADMIN_PASSWORD || "AdminLaporKu123";
+
+function normalisasiStatus(raw: unknown): "baru" | "diproses" | "selesai" {
+  const val = String(raw ?? "").toLowerCase();
+  if (val === "diproses") return "diproses";
+  if (val === "selesai") return "selesai";
+  return "baru";
 }
 
-function getStatusBadge(status: string) {
-  switch (status) {
-    case "diproses":
-      return {
-        label: "Diproses",
-        className: "border-amber-200 bg-amber-50 text-amber-800",
-      };
-    case "selesai":
-      return {
-        label: "Selesai",
-        className: "border-emerald-200 bg-emerald-50 text-emerald-800",
-      };
-    default:
-      return {
-        label: "Baru",
-        className: "border-pink-200 bg-pink-50 text-pink-800",
-      };
-  }
+function labelStatus(status: "baru" | "diproses" | "selesai") {
+  if (status === "diproses") return "Diproses";
+  if (status === "selesai") return "Selesai";
+  return "Baru";
 }
 
-function formatTanggal(isoDate: string) {
-  try {
-    return new Intl.DateTimeFormat("id-ID", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    }).format(new Date(isoDate));
-  } catch {
-    return isoDate;
+function badgeStatus(status: "baru" | "diproses" | "selesai") {
+  if (status === "selesai") {
+    return "border-pink-300 bg-pink-100 text-rose-950";
   }
+  if (status === "diproses") {
+    return "border-pink-600 bg-pink-600 text-white";
+  }
+  return "border-pink-300 bg-pink-50 text-pink-800";
 }
 
-export default async function AdminDashboardPage() {
-  const [{ data: allLaporan }, { data: kategoriRows }] = await Promise.all([
-    supabasePublic
-      .from("laporan")
-      .select(
-        "id, kode_laporan, judul, lokasi, status, jumlah_dukungan, created_at, kategori:kategori_id(id, nama, slug)"
+export default function AdminPage() {
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [userLabel, setUserLabel] = useState("");
+
+  // State Form Login
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  // State Data Panel Admin
+  const [laporanList, setLaporanList] = useState<LaporanAdminItem[]>([]);
+  const [loadingLaporan, setLoadingLaporan] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState("");
+
+  async function ambilDataLaporan() {
+    setLoadingLaporan(true);
+    try {
+      const { data } = await supabasePublic.from("laporan").select("*");
+      const rows = Array.isArray(data) ? (data as RawLaporanRow[]) : [];
+
+      const mapped: LaporanAdminItem[] = rows.map((row, idx) => ({
+        id: String(row.id ?? idx),
+        kode: String(
+          row.kode ??
+            row.kode_laporan ??
+            `LP-${String(row.id ?? idx + 1).padStart(4, "0")}`
+        ),
+        judul:
+          typeof row.judul === "string" && row.judul.trim()
+            ? row.judul
+            : "Laporan Kerusakan Fasilitas",
+        deskripsi: typeof row.deskripsi === "string" ? row.deskripsi : "",
+        lokasi:
+          typeof row.lokasi === "string" && row.lokasi.trim()
+            ? row.lokasi
+            : "Lingkungan Sekolah",
+        status: normalisasiStatus(row.status),
+        createdAt: typeof row.created_at === "string" ? row.created_at : "",
+      }));
+
+      setLaporanList(mapped);
+    } finally {
+      setLoadingLaporan(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+
+    async function cekSesi() {
+      try {
+        if (supabasePublic?.auth?.getSession) {
+          const { data } = await supabasePublic.auth.getSession();
+          if (!active) return;
+          if (data?.session?.user) {
+            setIsAuthenticated(true);
+            setUserLabel(data.session.user.email || "Petugas Sarpras");
+            await ambilDataLaporan();
+            return;
+          }
+        }
+
+        if (
+          typeof window !== "undefined" &&
+          window.sessionStorage.getItem("laporku_admin_logged_in") === "true"
+        ) {
+          if (!active) return;
+          setIsAuthenticated(true);
+          setUserLabel(
+            window.sessionStorage.getItem("laporku_admin_user") || "admin"
+          );
+          await ambilDataLaporan();
+        }
+      } finally {
+        if (active) setCheckingSession(false);
+      }
+    }
+
+    void cekSesi();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleLogin(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setErrorMsg("");
+    setInfoMsg("");
+
+    const cleanId = identifier.trim();
+    if (!cleanId || !password) {
+      setErrorMsg("Silakan isi email/username dan password terlebih dahulu.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (cleanId.includes("@") && supabasePublic?.auth?.signInWithPassword) {
+        const { data, error } = await supabasePublic.auth.signInWithPassword({
+          email: cleanId,
+          password,
+        });
+
+        if (!error && data?.user) {
+          setIsAuthenticated(true);
+          setUserLabel(data.user.email || cleanId);
+          if (typeof window !== "undefined") {
+            window.sessionStorage.setItem("laporku_admin_logged_in", "true");
+            window.sessionStorage.setItem(
+              "laporku_admin_user",
+              data.user.email || cleanId
+            );
+          }
+          await ambilDataLaporan();
+          return;
+        }
+      }
+
+      const normId = cleanId.toLowerCase();
+      const cocokId =
+        normId === ADMIN_EMAIL.toLowerCase() ||
+        normId === "admin" ||
+        normId === "petugas";
+
+      if (cocokId && password === ADMIN_PASSWORD) {
+        setIsAuthenticated(true);
+        setUserLabel(cleanId);
+        if (typeof window !== "undefined") {
+          window.sessionStorage.setItem("laporku_admin_logged_in", "true");
+          window.sessionStorage.setItem("laporku_admin_user", cleanId);
+        }
+        await ambilDataLaporan();
+        return;
+      }
+
+      setErrorMsg(
+        "Email/username atau password salah. Silakan periksa kembali."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      if (supabasePublic?.auth?.signOut) {
+        await supabasePublic.auth.signOut();
+      }
+    } catch {
+      // Abaikan jika menggunakan sesi lokal
+    }
+
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem("laporku_admin_logged_in");
+      window.sessionStorage.removeItem("laporku_admin_user");
+    }
+
+    setIsAuthenticated(false);
+    setPassword("");
+    setErrorMsg("");
+    setInfoMsg("");
+  }
+
+  async function handleGantiStatus(
+    id: string,
+    nextStatus: "baru" | "diproses" | "selesai"
+  ) {
+    setUpdatingId(id);
+    setInfoMsg("");
+
+    const prev = laporanList;
+    setLaporanList((curr) =>
+      curr.map((item) =>
+        item.id === id ? { ...item, status: nextStatus } : item
       )
-      .order("created_at", { ascending: false }),
-    supabasePublic.from("kategori").select("id"),
-  ]);
+    );
 
-  const daftarLaporan = (allLaporan ?? []) as AdminLaporanRow[];
-  const totalKategori = (kategoriRows ?? []).length;
+    const { error } = await supabasePublic
+      .from("laporan")
+      .update({ status: nextStatus })
+      .eq("id", id);
 
-  const totalLaporan = daftarLaporan.length;
-  const jumlahBaru = daftarLaporan.filter((item) => item.status === "baru").length;
-  const jumlahDiproses = daftarLaporan.filter(
-    (item) => item.status === "diproses"
+    setUpdatingId(null);
+
+    if (error) {
+      setLaporanList(prev);
+      setInfoMsg("Gagal memperbarui status laporan.");
+      return;
+    }
+
+    setInfoMsg(`Status laporan diperbarui menjadi "${labelStatus(nextStatus)}".`);
+  }
+
+  async function handleHapus(id: string, kode: string) {
+    setUpdatingId(id);
+    setInfoMsg("");
+
+    const prev = laporanList;
+    setLaporanList((curr) => curr.filter((item) => item.id !== id));
+
+    const { error } = await supabasePublic.from("laporan").delete().eq("id", id);
+
+    setUpdatingId(null);
+
+    if (error) {
+      setLaporanList(prev);
+      setInfoMsg(`Gagal menghapus laporan ${kode}.`);
+      return;
+    }
+
+    setInfoMsg(`Laporan ${kode} berhasil dihapus.`);
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="mx-auto max-w-md rounded-3xl border border-pink-200 bg-white p-8 text-center text-sm font-semibold text-rose-950/75 shadow-2xs">
+        Memeriksa sesi petugas...
+      </div>
+    );
+  }
+
+  // Halaman Login (Email/Username + Password)
+  if (!isAuthenticated) {
+    return (
+      <div className="mx-auto max-w-md py-4 sm:py-8 text-rose-950">
+        <div className="overflow-hidden rounded-3xl border border-pink-300 bg-white shadow-sm">
+          <div className="border-b border-pink-200 bg-gradient-to-br from-pink-200 via-pink-100 to-rose-200/85 p-6">
+            <span className="inline-flex items-center gap-2 rounded-full border border-pink-300 bg-pink-50 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-pink-700">
+              <span className="h-2 w-2 rounded-full bg-pink-600" />
+              Login Panel Admin
+            </span>
+            <h1 className="mt-3 text-2xl font-bold tracking-tight text-rose-950">
+              Masuk Petugas LaporKu
+            </h1>
+            <p className="mt-1 text-xs leading-relaxed text-rose-950/75 sm:text-sm">
+              Masukkan email atau username beserta password untuk membuka
+              panel pengelolaan laporan.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleLogin(e)}
+            className="space-y-4 p-6"
+          >
+            <div>
+              <label
+                htmlFor="admin-user"
+                className="block text-xs font-bold uppercase tracking-wider text-rose-950"
+              >
+                Email atau Username
+              </label>
+              <input
+                id="admin-user"
+                type="text"
+                autoComplete="username"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="admin atau admin@laporku.sch.id"
+                className="mt-1.5 w-full rounded-xl border border-pink-200 bg-pink-50/40 px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-900/45 focus:border-pink-400 focus:bg-white focus:outline-hidden"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-pass"
+                className="block text-xs font-bold uppercase tracking-wider text-rose-950"
+              >
+                Password
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="admin-pass"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Masukkan password"
+                  className="w-full rounded-xl border border-pink-200 bg-pink-50/40 py-2.5 pr-20 pl-3.5 text-sm text-rose-950 placeholder:text-rose-900/45 focus:border-pink-400 focus:bg-white focus:outline-hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg border border-pink-200 bg-pink-50 px-2.5 py-1 text-[11px] font-bold text-pink-700 hover:bg-pink-100"
+                >
+                  {showPassword ? "Sembunyi" : "Lihat"}
+                </button>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+                {errorMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-xl bg-gradient-to-r from-pink-600 to-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:from-pink-700 hover:to-rose-700 disabled:opacity-60"
+            >
+              {submitting ? "Memeriksa..." : "Masuk ke Panel Admin"}
+            </button>
+
+            <div className="rounded-2xl border border-pink-200 bg-pink-50/75 p-3.5 text-xs text-rose-950/75">
+              <p className="font-bold text-rose-950">Kredensial Default:</p>
+              <p className="mt-0.5 font-mono text-[11px] text-rose-900">
+                Username: <span className="font-bold">admin</span> • Password:{" "}
+                <span className="font-bold">{ADMIN_PASSWORD}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-pink-100 pt-3 text-xs">
+              <Link
+                href="/"
+                className="font-semibold text-rose-900/75 hover:text-pink-700 hover:underline"
+              >
+                ← Kembali ke Beranda
+              </Link>
+              <Link
+                href="/laporan"
+                className="font-semibold text-pink-700 hover:underline"
+              >
+                Daftar Laporan →
+              </Link>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // Panel Admin Setelah Berhasil Login
+  const totalBaru = laporanList.filter((l) => l.status === "baru").length;
+  const totalDiproses = laporanList.filter(
+    (l) => l.status === "diproses"
   ).length;
-  const jumlahSelesai = daftarLaporan.filter(
-    (item) => item.status === "selesai"
+  const totalSelesai = laporanList.filter(
+    (l) => l.status === "selesai"
   ).length;
-  const totalDukungan = daftarLaporan.reduce(
-    (acc, item) => acc + (item.jumlah_dukungan ?? 0),
-    0
-  );
-
-  const laporanTerbaru = daftarLaporan.slice(0, 6);
-
-  const summaryCards = [
-    {
-      label: "Total Laporan",
-      value: totalLaporan,
-      sub: `${totalDukungan} total dukungan`,
-      badgeClass: "bg-gradient-to-r from-pink-600 to-rose-600 text-white",
-    },
-    {
-      label: "Perlu Ditinjau (Baru)",
-      value: jumlahBaru,
-      sub: "Menunggu verifikasi & proses",
-      badgeClass: "bg-pink-100 text-pink-900",
-    },
-    {
-      label: "Sedang Diproses",
-      value: jumlahDiproses,
-      sub: "Dalam penanganan sarpras",
-      badgeClass: "bg-amber-100 text-amber-900",
-    },
-    {
-      label: "Selesai Diperbaiki",
-      value: jumlahSelesai,
-      sub: `${totalKategori} kategori aktif`,
-      badgeClass: "bg-emerald-100 text-emerald-900",
-    },
-  ];
 
   return (
-    <div className="space-y-8">
-      {/* Header Dashboard */}
-      <section className="flex flex-col justify-between gap-4 rounded-3xl border border-pink-200/90 bg-gradient-to-br from-white via-pink-50/75 to-rose-100/65 p-6 shadow-2xs sm:flex-row sm:items-center sm:p-8">
-        <div className="space-y-1.5">
-          <span className="inline-block rounded-full border border-pink-200 bg-white px-3.5 py-1 text-xs font-semibold text-pink-800">
-            Dashboard Pengelola Sarpras
-          </span>
-          <h1 className="text-2xl font-extrabold tracking-tight text-pink-950 sm:text-3xl">
-            Panel Admin LaporKu
-          </h1>
-          <p className="text-sm text-rose-950/75">
-            Pantau statistik kerusakan fasilitas, kelola status penanganan
-            laporan, dan atur kategori fasilitas sekolah.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap gap-2.5">
-          <Link
-            href="/admin/laporan"
-            className="rounded-2xl bg-gradient-to-r from-pink-600 to-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-pink-200 transition hover:from-pink-700 hover:to-rose-700"
-          >
-            Kelola Laporan
-          </Link>
-          <Link
-            href="/admin/kategori"
-            className="rounded-2xl border border-pink-200 bg-white px-4 py-2.5 text-sm font-semibold text-pink-950 transition hover:bg-pink-50"
-          >
-            Kelola Kategori
-          </Link>
-        </div>
-      </section>
-
-      {/* Kartu Statistik */}
-      <section
-        aria-label="Statistik laporan admin"
-        className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
-      >
-        {summaryCards.map((card) => (
-          <div
-            key={card.label}
-            className="rounded-2xl border border-pink-200/85 bg-white/95 p-5 shadow-2xs transition hover:-translate-y-0.5 hover:shadow-sm"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-rose-900/65">
-                {card.label}
-              </span>
-              <span
-                className={`rounded-xl px-2.5 py-1 text-xs font-extrabold ${card.badgeClass}`}
-              >
-                {card.value}
-              </span>
-            </div>
-            <p className="mt-3 text-3xl font-extrabold text-pink-950">
-              {card.value}
-            </p>
-            <p className="mt-1 text-xs text-rose-900/70">{card.sub}</p>
-          </div>
-        ))}
-      </section>
-
-      {/* Menu Navigasi Cepat */}
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <Link
-          href="/admin/laporan"
-          className="group rounded-2xl border border-pink-200/85 bg-white/95 p-5 shadow-2xs transition hover:-translate-y-0.5 hover:border-pink-300 hover:shadow-sm"
-        >
-          <div className="flex items-center justify-between">
-            <span className="rounded-xl bg-pink-100 px-3 py-1 text-xs font-bold text-pink-900">
-              Manajemen Aduan
-            </span>
-            <span className="text-sm font-bold text-pink-700 transition group-hover:translate-x-0.5">
-              Kelola →
-            </span>
-          </div>
-          <h2 className="mt-3 text-base font-extrabold text-pink-950">
-            Daftar &amp; Pembaruan Status Laporan
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-rose-950/75">
-            Tinjau semua laporan yang masuk, ubah status menjadi Diproses atau
-            Selesai, serta buka detail penanganan per laporan.
-          </p>
-        </Link>
-
-        <Link
-          href="/admin/kategori"
-          className="group rounded-2xl border border-pink-200/85 bg-white/95 p-5 shadow-2xs transition hover:-translate-y-0.5 hover:border-pink-300 hover:shadow-sm"
-        >
-          <div className="flex items-center justify-between">
-            <span className="rounded-xl bg-rose-100 px-3 py-1 text-xs font-bold text-rose-900">
-              Master Data
-            </span>
-            <span className="text-sm font-bold text-rose-700 transition group-hover:translate-x-0.5">
-              Atur →
-            </span>
-          </div>
-          <h2 className="mt-3 text-base font-extrabold text-pink-950">
-            Kategori Fasilitas Sekolah
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-rose-950/75">
-            Tambah atau kelola kategori kerusakan seperti Ruang Kelas, Laboratorium,
-            Toilet, Listrik, atau Fasilitas Umum.
-          </p>
-        </Link>
-      </section>
-
-      {/* Tabel Ringkas Laporan Terbaru */}
-      <section className="space-y-4 rounded-3xl border border-pink-200/85 bg-white/95 p-6 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="space-y-6 text-rose-950">
+      <section className="rounded-3xl border border-pink-300 bg-gradient-to-br from-pink-200/90 via-pink-100 to-rose-200/85 p-6 shadow-xs sm:p-8">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <h2 className="text-lg font-extrabold text-pink-950">
-              Laporan Terbaru Masuk
-            </h2>
-            <p className="text-xs text-rose-900/70">
-              6 laporan paling akhir tercatat di sistem
+            <p className="text-xs font-bold uppercase tracking-widest text-pink-700">
+              Masuk sebagai {userLabel}
+            </p>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight text-rose-950 sm:text-3xl">
+              Panel Pengelolaan Laporan LaporKu
+            </h1>
+            <p className="mt-1 text-sm text-rose-950/75">
+              Perbarui status tindak lanjut laporan fasilitas sekolah.
             </p>
           </div>
-          <Link
-            href="/admin/laporan"
-            className="text-xs font-bold text-pink-700 hover:underline"
-          >
-            Lihat semua laporan →
-          </Link>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href="/admin/kategori"
+              className="rounded-xl border border-pink-300 bg-white/90 px-3.5 py-2 text-xs font-bold text-rose-950 transition hover:bg-white sm:text-sm"
+            >
+              Kelola Kategori
+            </Link>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="rounded-xl bg-pink-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-pink-700 sm:text-sm"
+            >
+              Keluar
+            </button>
+          </div>
         </div>
 
-        {laporanTerbaru.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-pink-300 bg-pink-50/40 p-8 text-center">
-            <p className="text-sm font-bold text-pink-950">
-              Belum ada laporan yang tercatat
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-2xl border border-pink-200 bg-white/90 p-4">
+            <p className="text-xs font-semibold text-pink-900/75">
+              Total Laporan
             </p>
-            <p className="mt-1 text-xs text-rose-900/70">
-              Laporan baru dari warga sekolah akan muncul di sini secara otomatis.
+            <p className="mt-1 text-2xl font-bold text-rose-950 tabular-nums">
+              {laporanList.length}
             </p>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-pink-200/80 text-xs font-bold uppercase tracking-wider text-rose-900/65">
-                  <th className="py-3 pr-4">Kode</th>
-                  <th className="py-3 pr-4">Judul &amp; Lokasi</th>
-                  <th className="py-3 pr-4">Kategori</th>
-                  <th className="py-3 pr-4">Status</th>
-                  <th className="py-3 pr-4">Dukungan</th>
-                  <th className="py-3 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-pink-100">
-                {laporanTerbaru.map((item) => {
-                  const badge = getStatusBadge(item.status);
-                  return (
-                    <tr
-                      key={item.id}
-                      className="transition hover:bg-pink-50/50"
-                    >
-                      <td className="py-3.5 pr-4 align-top font-mono text-xs font-bold text-pink-800">
-                        {item.kode_laporan}
-                      </td>
-                      <td className="py-3.5 pr-4 align-top">
-                        <p className="font-bold text-pink-950">{item.judul}</p>
-                        <p className="text-xs text-rose-900/70">
-                          {item.lokasi} • {formatTanggal(item.created_at)}
-                        </p>
-                      </td>
-                      <td className="py-3.5 pr-4 align-top text-xs font-medium text-pink-950">
-                        {getKategoriNama(item.kategori)}
-                      </td>
-                      <td className="py-3.5 pr-4 align-top">
-                        <span
-                          className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                      </td>
-                      <td className="py-3.5 pr-4 align-top text-xs font-bold text-pink-900">
-                        ♥ {item.jumlah_dukungan ?? 0}
-                      </td>
-                      <td className="py-3.5 text-right align-top">
-                        <Link
-                          href={`/admin/laporan/${encodeURIComponent(item.id)}`}
-                          className="inline-block rounded-xl border border-pink-200 bg-pink-50 px-3 py-1.5 text-xs font-bold text-pink-900 transition hover:bg-pink-100"
-                        >
-                          Kelola
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="rounded-2xl border border-pink-200 bg-white/90 p-4">
+            <p className="text-xs font-semibold text-pink-900/75">Baru</p>
+            <p className="mt-1 text-2xl font-bold text-rose-950 tabular-nums">
+              {totalBaru}
+            </p>
           </div>
-        )}
+          <div className="rounded-2xl border border-pink-200 bg-white/90 p-4">
+            <p className="text-xs font-semibold text-pink-900/75">Diproses</p>
+            <p className="mt-1 text-2xl font-bold text-rose-950 tabular-nums">
+              {totalDiproses}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-pink-200 bg-white/90 p-4">
+            <p className="text-xs font-semibold text-pink-900/75">Selesai</p>
+            <p className="mt-1 text-2xl font-bold text-rose-950 tabular-nums">
+              {totalSelesai}
+            </p>
+          </div>
+        </div>
       </section>
+
+      {infoMsg && (
+        <div className="rounded-2xl border border-pink-300 bg-pink-50 px-4 py-3 text-xs font-bold text-pink-900">
+          {infoMsg}
+        </div>
+      )}
+
+      {loadingLaporan ? (
+        <div className="rounded-2xl border border-pink-200 bg-white p-8 text-center text-sm text-rose-950/70">
+          Memuat data laporan...
+        </div>
+      ) : laporanList.length === 0 ? (
+        <div className="rounded-2xl border border-pink-200 bg-white p-8 text-center text-sm text-rose-950/70">
+          Belum ada laporan yang tercatat.
+        </div>
+      ) : (
+        <section className="space-y-3">
+          {laporanList.map((item) => (
+            <article
+              key={item.id}
+              className="flex flex-col justify-between gap-4 rounded-2xl border border-pink-200 bg-white p-5 shadow-2xs lg:flex-row lg:items-center"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-lg border border-pink-200 bg-pink-50 px-2.5 py-0.5 font-mono text-xs font-bold text-pink-800">
+                    {item.kode}
+                  </span>
+                  <span
+                    className={`rounded-lg border px-2.5 py-0.5 text-xs font-bold ${badgeStatus(
+                      item.status
+                    )}`}
+                  >
+                    {labelStatus(item.status)}
+                  </span>
+                  <span className="text-xs font-semibold text-pink-700">
+                    {item.lokasi}
+                  </span>
+                </div>
+
+                <h2 className="text-base font-bold text-rose-950">
+                  {item.judul}
+                </h2>
+                {item.deskripsi && (
+                  <p className="text-xs text-rose-950/70">{item.deskripsi}</p>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <select
+                  value={item.status}
+                  disabled={updatingId === item.id}
+                  onChange={(e) =>
+                    void handleGantiStatus(
+                      item.id,
+                      e.target.value as "baru" | "diproses" | "selesai"
+                    )
+                  }
+                  aria-label={`Status laporan ${item.kode}`}
+                  className="rounded-xl border border-pink-300 bg-pink-50/70 px-3 py-2 text-xs font-bold text-rose-950 focus:border-pink-500 focus:bg-white focus:outline-hidden"
+                >
+                  <option value="baru">Baru</option>
+                  <option value="diproses">Diproses</option>
+                  <option value="selesai">Selesai</option>
+                </select>
+
+                <button
+                  type="button"
+                  disabled={updatingId === item.id}
+                  onClick={() => void handleHapus(item.id, item.kode)}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:opacity-60"
+                >
+                  Hapus
+                </button>
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
     </div>
   );
 }
