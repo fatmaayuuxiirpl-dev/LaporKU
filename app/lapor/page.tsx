@@ -1,38 +1,37 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { supabasePublic } from "@/lib/supabase";
 
 type KategoriOption = {
   id: string;
   nama: string;
-  slug: string;
+  isFallback?: boolean;
 };
 
-type SubmittedReport = {
-  id: string;
-  kode_laporan: string;
-  judul: string;
-  lokasi: string;
-  status: string;
-};
+const KATEGORI_BAWAAN: KategoriOption[] = [
+  { id: "fallback-kelas", nama: "Ruang Kelas & Meubelair", isFallback: true },
+  { id: "fallback-listrik", nama: "Listrik & Pencahayaan", isFallback: true },
+  { id: "fallback-sanitasi", nama: "Sanitasi & Air Bersih", isFallback: true },
+  { id: "fallback-lab", nama: "Laboratorium & Perangkat IT", isFallback: true },
+  { id: "fallback-gedung", nama: "Gedung & Lingkungan Sekolah", isFallback: true },
+];
 
-function generateKodeLaporan() {
+function buatKodeLaporan(): string {
   const now = new Date();
-  const yy = String(now.getFullYear()).slice(-2);
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let randomPart = "";
-  for (let i = 0; i < 4; i += 1) {
-    randomPart += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return `LPR-${yy}${mm}${dd}-${randomPart}`;
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `LPR-${y}${m}${d}-${rand}`;
 }
 
 export default function BuatLaporanPage() {
-  const [kategoriList, setKategoriList] = useState<KategoriOption[]>([]);
+  const router = useRouter();
+
+  const [kategoriList, setKategoriList] = useState<KategoriOption[]>(KATEGORI_BAWAAN);
   const [loadingKategori, setLoadingKategori] = useState(true);
 
   const [judul, setJudul] = useState("");
@@ -44,28 +43,39 @@ export default function BuatLaporanPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState<SubmittedReport | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [kodeBerhasil, setKodeBerhasil] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+
     async function loadKategori() {
       setLoadingKategori(true);
-      const { data, error } = await supabasePublic
-        .from("kategori")
-        .select("id, nama, slug")
-        .order("nama", { ascending: true });
+      try {
+        const { data, error } = await supabasePublic
+          .from("kategori")
+          .select("id, nama")
+          .order("nama", { ascending: true });
 
-      if (!active) return;
-      if (!error && data && data.length > 0) {
-        const rows = data as KategoriOption[];
-        setKategoriList(rows);
-        setKategoriId((prev) => prev || rows[0].id);
+        if (!active) return;
+
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const parsed = data as KategoriOption[];
+          setKategoriList(parsed);
+          setKategoriId((prev) => prev || parsed[0].id);
+        } else {
+          setKategoriList(KATEGORI_BAWAAN);
+          setKategoriId((prev) => prev || KATEGORI_BAWAAN[0].id);
+        }
+      } catch {
+        if (!active) return;
+        setKategoriList(KATEGORI_BAWAAN);
+        setKategoriId((prev) => prev || KATEGORI_BAWAAN[0].id);
+      } finally {
+        if (active) setLoadingKategori(false);
       }
-      setLoadingKategori(false);
     }
 
-    loadKategori();
+    void loadKategori();
     return () => {
       active = false;
     };
@@ -74,65 +84,92 @@ export default function BuatLaporanPage() {
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setErrorMsg(null);
-    setCopied(false);
+    setKodeBerhasil(null);
 
-    const trimmedJudul = judul.trim();
-    const trimmedLokasi = lokasi.trim();
-    const trimmedDeskripsi = deskripsi.trim();
-    const trimmedNama = namaPelapor.trim();
-    const trimmedKontak = kontakPelapor.trim();
+    const judulTrim = judul.trim();
+    const lokasiTrim = lokasi.trim();
+    const deskripsiTrim = deskripsi.trim();
 
-    if (trimmedJudul.length < 5) {
-      setErrorMsg("Judul laporan minimal 5 karakter agar mudah dipahami.");
+    if (!judulTrim || !lokasiTrim || !deskripsiTrim) {
+      setErrorMsg(
+        "Judul kerusakan, lokasi/ruangan, dan deskripsi kerusakan wajib diisi."
+      );
       return;
     }
-    if (!kategoriId) {
-      setErrorMsg("Silakan pilih kategori kerusakan fasilitas terlebih dahulu.");
-      return;
-    }
-    if (trimmedLokasi.length < 2) {
-      setErrorMsg("Lokasi kerusakan wajib diisi (contoh: Ruang Kelas X RPL 1).");
-      return;
-    }
-    if (trimmedDeskripsi.length < 10) {
-      setErrorMsg("Deskripsi kerusakan minimal 10 karakter.");
-      return;
-    }
+
+    const selectedKat = kategoriList.find((k) => k.id === kategoriId);
+    const validKategoriId =
+      selectedKat && !selectedKat.isFallback ? selectedKat.id : null;
+
+    const kodeBaru = buatKodeLaporan();
+    const namaTrim = namaPelapor.trim() || null;
+    const kontakTrim = kontakPelapor.trim() || null;
+
+    const deskripsiLengkap =
+      !validKategoriId && selectedKat
+        ? `[Kategori: ${selectedKat.nama}] ${deskripsiTrim}`
+        : deskripsiTrim;
 
     setSubmitting(true);
 
     try {
-      const kodeBaru = generateKodeLaporan();
-
-      const payload: Record<string, unknown> = {
+      const payloadUtama: Record<string, unknown> = {
         kode_laporan: kodeBaru,
-        judul: trimmedJudul,
-        kategori_id: kategoriId,
-        lokasi: trimmedLokasi,
-        deskripsi: trimmedDeskripsi,
+        judul: judulTrim,
+        kategori_id: validKategoriId,
+        lokasi: lokasiTrim,
+        deskripsi: deskripsiLengkap,
         status: "baru",
         jumlah_dukungan: 0,
       };
 
-      if (trimmedNama) payload.nama_pelapor = trimmedNama;
-      if (trimmedKontak) payload.kontak_pelapor = trimmedKontak;
+      if (namaTrim) payloadUtama.nama_pelapor = namaTrim;
+      if (kontakTrim) payloadUtama.kontak_pelapor = kontakTrim;
 
-      const { data, error } = await supabasePublic
-        .from("laporan")
-        .insert(payload)
-        .select("id, kode_laporan, judul, lokasi, status")
-        .single();
+      let { error } = await supabasePublic.from("laporan").insert(payloadUtama);
+
+      // Fallback jika kolom kode_laporan atau kolom opsional tidak ada di schema
+      if (error) {
+        const payloadAlternatif: Record<string, unknown> = {
+          kode: kodeBaru,
+          judul: judulTrim,
+          kategori_id: validKategoriId,
+          lokasi: lokasiTrim,
+          deskripsi: deskripsiLengkap,
+          status: "baru",
+          jumlah_dukungan: 0,
+        };
+
+        const retry1 = await supabasePublic
+          .from("laporan")
+          .insert(payloadAlternatif);
+
+        if (retry1.error) {
+          const payloadMinimal: Record<string, unknown> = {
+            judul: judulTrim,
+            lokasi: lokasiTrim,
+            deskripsi: deskripsiLengkap,
+            status: "baru",
+          };
+          if (validKategoriId) payloadMinimal.kategori_id = validKategoriId;
+
+          const retry2 = await supabasePublic
+            .from("laporan")
+            .insert(payloadMinimal);
+
+          error = retry2.error;
+        } else {
+          error = null;
+        }
+      }
 
       if (error) {
-        setErrorMsg(
-          error.message ||
-            "Gagal mengirim laporan ke database. Periksa kembali isian kamu."
-        );
+        setErrorMsg(`Gagal menyimpan laporan: ${error.message}`);
         setSubmitting(false);
         return;
       }
 
-      setSubmitted(data as SubmittedReport);
+      setKodeBerhasil(kodeBaru);
       setJudul("");
       setLokasi("");
       setDeskripsi("");
@@ -145,256 +182,233 @@ export default function BuatLaporanPage() {
     }
   }
 
-  async function handleCopyKode(kode: string) {
-    try {
-      await navigator.clipboard.writeText(kode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  }
-
   return (
-    <div className="mx-auto max-w-3xl space-y-8">
-      {/* Header */}
-      <section className="rounded-3xl border border-pink-200/90 bg-gradient-to-br from-white via-pink-50/70 to-rose-100/60 p-6 shadow-2xs sm:p-8">
-        <span className="inline-block rounded-full border border-pink-200 bg-white px-3.5 py-1 text-xs font-semibold text-pink-800">
-          Formulir Pengaduan Sarpras
-        </span>
-        <h1 className="mt-3 text-2xl font-extrabold tracking-tight text-pink-950 sm:text-3xl">
-          Buat Laporan Kerusakan Baru
-        </h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-rose-950/75">
-          Isi detail kerusakan fasilitas sekolah di bawah ini. Setelah terkirim,
-          kamu akan mendapatkan <strong>kode laporan unik</strong> untuk memantau
-          status penanganan kapan saja.
-        </p>
-      </section>
-
-      {/* Kartu Konfirmasi Sukses */}
-      {submitted && (
-        <section className="rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-pink-50/50 p-6 shadow-sm sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-900">
-              ✓ Laporan Berhasil Dikirim
-            </span>
-            <span className="text-xs font-semibold text-rose-900/70">
-              Status awal: Baru
-            </span>
+    <div className="space-y-6">
+      {/* Header Formulir Resmi */}
+      <section className="rounded-xl border border-rose-200/90 border-l-4 border-l-rose-500 bg-white p-6 shadow-2xs sm:p-7">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold uppercase tracking-wider text-rose-600">
+              Formulir Layanan Sarana &amp; Prasarana Sekolah
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-rose-950 sm:text-[28px]">
+              Buat Laporan Kerusakan Fasilitas
+            </h1>
+            <p className="max-w-2xl text-sm leading-relaxed text-rose-950/70">
+              Sampaikan informasi kerusakan sarana atau prasarana sekolah secara
+              jelas. Setelah terkirim, sistem akan menerbitkan kode laporan untuk
+              memantau tindak lanjut.
+            </p>
           </div>
 
-          <h2 className="mt-3 text-lg font-extrabold text-pink-950">
-            {submitted.judul}
-          </h2>
-          <p className="mt-1 text-xs text-rose-900/75">
-            Lokasi: <strong>{submitted.lokasi}</strong>
-          </p>
+          <Link
+            href="/laporan"
+            className="inline-flex w-fit shrink-0 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-900 transition hover:bg-rose-100"
+          >
+            ← Kembali ke Daftar Laporan
+          </Link>
+        </div>
+      </section>
 
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-pink-200 bg-white p-4">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-900/65">
-                Kode Unik Laporan Kamu
+      {/* Notifikasi Berhasil */}
+      {kodeBerhasil && (
+        <section className="rounded-xl border border-rose-300 border-l-4 border-l-rose-500 bg-rose-50/70 p-5 shadow-2xs sm:p-6">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-rose-700">
+                Laporan Berhasil Diterima
               </p>
-              <p className="mt-0.5 font-mono text-xl font-extrabold text-pink-700">
-                {submitted.kode_laporan}
+              <h2 className="text-base font-bold text-rose-950">
+                Kode Laporan Anda:{" "}
+                <span className="rounded border border-rose-300 bg-white px-2.5 py-0.5 font-mono text-sm text-rose-800">
+                  {kodeBerhasil}
+                </span>
+              </h2>
+              <p className="text-xs text-rose-950/75">
+                Simpan kode tersebut untuk melacak progres perbaikan atau melihat
+                detail aduan di daftar laporan.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleCopyKode(submitted.kode_laporan)}
-              className="rounded-xl border border-pink-200 bg-pink-50 px-4 py-2 text-xs font-bold text-pink-900 transition hover:bg-pink-100"
-            >
-              {copied ? "✓ Tersalin" : "Salin Kode"}
-            </button>
-          </div>
-
-          <div className="mt-5 flex flex-wrap gap-3">
-            <Link
-              href={`/laporan/${encodeURIComponent(submitted.kode_laporan)}`}
-              className="rounded-2xl bg-gradient-to-r from-pink-600 to-rose-600 px-5 py-2.5 text-sm font-semibold text-white shadow-2xs transition hover:from-pink-700 hover:to-rose-700"
-            >
-              Lihat Detail &amp; Dukung →
-            </Link>
-            <Link
-              href="/lacak"
-              className="rounded-2xl border border-pink-200 bg-white px-4 py-2.5 text-sm font-semibold text-pink-950 transition hover:bg-pink-50"
-            >
-              Lacak Laporan
-            </Link>
-            <button
-              type="button"
-              onClick={() => setSubmitted(null)}
-              className="rounded-2xl px-4 py-2.5 text-sm font-semibold text-rose-800 hover:bg-pink-100/70"
-            >
-              Buat Laporan Lain
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href={`/laporan/${encodeURIComponent(kodeBerhasil)}`}
+                className="inline-flex items-center justify-center rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-rose-700"
+              >
+                Lihat Detail Laporan
+              </Link>
+              <Link
+                href="/laporan"
+                className="inline-flex items-center justify-center rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-900 transition hover:bg-rose-50"
+              >
+                Ke Daftar Laporan
+              </Link>
+            </div>
           </div>
         </section>
       )}
 
-      {/* Formulir Input */}
+      {/* Notifikasi Error */}
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-5 py-3.5 text-sm font-medium text-rose-950">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Form Input Laporan */}
       <form
         onSubmit={handleSubmit}
-        className="space-y-5 rounded-3xl border border-pink-200/85 bg-white/95 p-6 shadow-2xs sm:p-8"
+        className="overflow-hidden rounded-xl border border-rose-200/90 bg-white shadow-2xs"
       >
-        {errorMsg && (
-          <div
-            role="alert"
-            className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900"
-          >
-            {errorMsg}
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          <label
-            htmlFor="judul"
-            className="block text-sm font-bold text-pink-950"
-          >
-            Judul Kerusakan <span className="text-rose-600">*</span>
-          </label>
-          <input
-            id="judul"
-            name="judul"
-            type="text"
-            required
-            value={judul}
-            onChange={(e) => setJudul(e.target.value)}
-            placeholder="Contoh: LCD Proyektor Lab Komputer 2 buram"
-            className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 placeholder:text-rose-900/40 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
-          />
+        <div className="border-b border-rose-200/80 bg-[#fff5f8] px-6 py-3.5">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-rose-950">
+            Data Kerusakan &amp; Identitas Pelapor
+          </h2>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <div className="space-y-5 p-6 sm:p-7">
+          {/* Judul Kerusakan */}
           <div className="space-y-1.5">
             <label
-              htmlFor="kategori"
-              className="block text-sm font-bold text-pink-950"
+              htmlFor="judul"
+              className="block text-sm font-bold text-rose-950"
             >
-              Kategori Fasilitas <span className="text-rose-600">*</span>
+              Judul Kerusakan <span className="text-rose-600">*</span>
             </label>
-            <select
-              id="kategori"
-              name="kategori"
+            <input
+              id="judul"
+              type="text"
               required
-              disabled={loadingKategori || kategoriList.length === 0}
-              value={kategoriId}
-              onChange={(e) => setKategoriId(e.target.value)}
-              className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100 disabled:opacity-60"
-            >
-              {loadingKategori ? (
-                <option value="">Memuat kategori...</option>
-              ) : kategoriList.length === 0 ? (
-                <option value="">Kategori belum tersedia</option>
-              ) : (
-                kategoriList.map((kat) => (
+              value={judul}
+              onChange={(e) => setJudul(e.target.value)}
+              placeholder="Contoh: LCD Proyektor Lab Komputer 2 buram atau tidak menyala"
+              className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-950/40 focus:border-rose-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          {/* Kategori & Lokasi */}
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kategori"
+                className="block text-sm font-bold text-rose-950"
+              >
+                Kategori Fasilitas <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="kategori"
+                value={kategoriId}
+                onChange={(e) => setKategoriId(e.target.value)}
+                disabled={loadingKategori}
+                className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm font-medium text-rose-950 focus:border-rose-500 focus:bg-white focus:outline-none disabled:opacity-60"
+              >
+                {kategoriList.map((kat) => (
                   <option key={kat.id} value={kat.id}>
                     {kat.nama}
                   </option>
-                ))
-              )}
-            </select>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="lokasi"
+                className="block text-sm font-bold text-rose-950"
+              >
+                Lokasi / Ruangan <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="lokasi"
+                type="text"
+                required
+                value={lokasi}
+                onChange={(e) => setLokasi(e.target.value)}
+                placeholder="Contoh: Ruang XII RPL 1 / Gedung B Lantai 2"
+                className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-950/40 focus:border-rose-500 focus:bg-white focus:outline-none"
+              />
+            </div>
           </div>
 
+          {/* Deskripsi Kerusakan */}
           <div className="space-y-1.5">
             <label
-              htmlFor="lokasi"
-              className="block text-sm font-bold text-pink-950"
+              htmlFor="deskripsi"
+              className="block text-sm font-bold text-rose-950"
             >
-              Lokasi / Ruangan <span className="text-rose-600">*</span>
+              Deskripsi Kerusakan <span className="text-rose-600">*</span>
             </label>
-            <input
-              id="lokasi"
-              name="lokasi"
-              type="text"
+            <textarea
+              id="deskripsi"
+              rows={4}
               required
-              value={lokasi}
-              onChange={(e) => setLokasi(e.target.value)}
-              placeholder="Contoh: Ruang XII RPL 1 / Lantai 2"
-              className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 placeholder:text-rose-900/40 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
+              value={deskripsi}
+              onChange={(e) => setDeskripsi(e.target.value)}
+              placeholder="Jelaskan kondisi kerusakan, sejak kapan diketahui, serta dampaknya terhadap kegiatan belajar mengajar..."
+              className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm leading-relaxed text-rose-950 placeholder:text-rose-950/40 focus:border-rose-500 focus:bg-white focus:outline-none"
             />
           </div>
-        </div>
 
-        <div className="space-y-1.5">
-          <label
-            htmlFor="deskripsi"
-            className="block text-sm font-bold text-pink-950"
-          >
-            Deskripsi Kerusakan <span className="text-rose-600">*</span>
-          </label>
-          <textarea
-            id="deskripsi"
-            name="deskripsi"
-            rows={4}
-            required
-            value={deskripsi}
-            onChange={(e) => setDeskripsi(e.target.value)}
-            placeholder="Jelaskan kondisi kerusakan, sejak kapan terjadi, serta dampaknya terhadap kegiatan belajar..."
-            className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 placeholder:text-rose-900/40 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
-          />
-        </div>
+          {/* Identitas Opsional */}
+          <div className="grid grid-cols-1 gap-5 border-t border-rose-100 pt-5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="namaPelapor"
+                className="block text-sm font-bold text-rose-950"
+              >
+                Nama Pelapor{" "}
+                <span className="text-xs font-normal text-rose-950/55">
+                  (opsional)
+                </span>
+              </label>
+              <input
+                id="namaPelapor"
+                type="text"
+                value={namaPelapor}
+                onChange={(e) => setNamaPelapor(e.target.value)}
+                placeholder="Contoh: Fatma Ayu"
+                className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-950/40 focus:border-rose-500 focus:bg-white focus:outline-none"
+              />
+            </div>
 
-        <div className="grid grid-cols-1 gap-5 border-t border-pink-100 pt-5 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="nama_pelapor"
-              className="block text-sm font-bold text-pink-950"
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kontakPelapor"
+                className="block text-sm font-bold text-rose-950"
+              >
+                Kelas / Kontak{" "}
+                <span className="text-xs font-normal text-rose-950/55">
+                  (opsional)
+                </span>
+              </label>
+              <input
+                id="kontakPelapor"
+                type="text"
+                value={kontakPelapor}
+                onChange={(e) => setKontakPelapor(e.target.value)}
+                placeholder="Contoh: XII RPL 1"
+                className="w-full rounded-lg border border-rose-200/90 bg-[#fffdfd] px-3.5 py-2.5 text-sm text-rose-950 placeholder:text-rose-950/40 focus:border-rose-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Tombol Aksi */}
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-rose-100 pt-5">
+            <button
+              type="button"
+              onClick={() => router.push("/laporan")}
+              disabled={submitting}
+              className="inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white px-5 py-2.5 text-sm font-semibold text-rose-900 transition hover:bg-rose-50 disabled:opacity-50"
             >
-              Nama Pelapor{" "}
-              <span className="text-xs font-normal text-rose-900/60">
-                (opsional)
-              </span>
-            </label>
-            <input
-              id="nama_pelapor"
-              name="nama_pelapor"
-              type="text"
-              value={namaPelapor}
-              onChange={(e) => setNamaPelapor(e.target.value)}
-              placeholder="Contoh: Fatma Ayu"
-              className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 placeholder:text-rose-900/40 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="kontak_pelapor"
-              className="block text-sm font-bold text-pink-950"
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center justify-center rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
             >
-              Kelas / Kontak{" "}
-              <span className="text-xs font-normal text-rose-900/60">
-                (opsional)
-              </span>
-            </label>
-            <input
-              id="kontak_pelapor"
-              name="kontak_pelapor"
-              type="text"
-              value={kontakPelapor}
-              onChange={(e) => setKontakPelapor(e.target.value)}
-              placeholder="Contoh: XII RPL 1"
-              className="w-full rounded-2xl border border-pink-200 bg-[#fffafd] px-4 py-3 text-sm text-pink-950 placeholder:text-rose-900/40 focus:border-pink-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-pink-100"
-            />
+              {submitting ? "Mengirim Laporan..." : "Kirim Laporan"}
+            </button>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-          <Link
-            href="/laporan"
-            className="rounded-2xl border border-pink-200 bg-white px-5 py-3 text-sm font-semibold text-pink-950 transition hover:bg-pink-50"
-          >
-            Batal
-          </Link>
-          <button
-            type="submit"
-            disabled={submitting || loadingKategori}
-            className="rounded-2xl bg-gradient-to-r from-pink-600 to-rose-600 px-6 py-3 text-sm font-semibold text-white shadow-md shadow-pink-200/80 transition hover:from-pink-700 hover:to-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {submitting ? "Mengirim Laporan..." : "Kirim Laporan"}
-          </button>
         </div>
       </form>
     </div>
