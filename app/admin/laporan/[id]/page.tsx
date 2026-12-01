@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { supabasePublicPublic } from "@/lib/supabasePublic";
+import { supabasePublic } from "@/lib/supabase";
 
 type LaporanDetail = {
   id: string;
