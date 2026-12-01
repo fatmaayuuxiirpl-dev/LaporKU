@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { supabasePublic } from "@/lib/supabase";
@@ -81,6 +81,7 @@ export default function KelolaDetailLaporanAdminPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   const [statusForm, setStatusForm] = useState<string>("baru");
   const [catatanForm, setCatatanForm] = useState<string>("");
@@ -95,74 +96,86 @@ export default function KelolaDetailLaporanAdminPage() {
     text: string;
   } | null>(null);
 
-  const fetchDetail = useCallback(async () => {
-    if (!laporanId) {
-      setNotFound(true);
-      setLoading(false);
-      return;
-    }
+  useEffect(() => {
+    let active = true;
 
-    setLoading(true);
-    setErrorMsg(null);
-    setNotFound(false);
-
-    try {
-      const { data, error } = await supabasePublic
-        .from("laporan")
-        .select("*")
-        .eq("id", laporanId)
-        .maybeSingle();
-
-      if (error) {
-        setErrorMsg(error.message || "Gagal memuat detail laporan.");
-        setLoading(false);
-        return;
-      }
-
-      if (!data) {
+    async function runFetch() {
+      if (!laporanId) {
+        if (!active) return;
         setNotFound(true);
         setLoading(false);
         return;
       }
 
-      let kategoriData: KategoriInfo | null = null;
-      if (data.kategori_id) {
-        const { data: kat } = await supabasePublic
-          .from("kategori")
-          .select("id, nama, slug")
-          .eq("id", data.kategori_id)
+      setLoading(true);
+      setErrorMsg(null);
+      setNotFound(false);
+
+      try {
+        const { data, error } = await supabasePublic
+          .from("laporan")
+          .select("*")
+          .eq("id", laporanId)
           .maybeSingle();
-        if (kat) kategoriData = kat as KategoriInfo;
+
+        if (!active) return;
+
+        if (error) {
+          setErrorMsg(error.message || "Gagal memuat detail laporan.");
+          setLoading(false);
+          return;
+        }
+
+        if (!data) {
+          setNotFound(true);
+          setLoading(false);
+          return;
+        }
+
+        let kategoriData: KategoriInfo | null = null;
+        if (data.kategori_id) {
+          const { data: kat } = await supabasePublic
+            .from("kategori")
+            .select("id, nama, slug")
+            .eq("id", data.kategori_id)
+            .maybeSingle();
+          if (!active) return;
+          if (kat) kategoriData = kat as KategoriInfo;
+        }
+
+        const row: AdminLaporanDetail = {
+          ...(data as AdminLaporanDetail),
+          kategori: kategoriData,
+        };
+
+        setLaporan(row);
+        setStatusForm(row.status || "baru");
+
+        if ("tanggapan" in data) {
+          setCatatanFieldName("tanggapan");
+          setCatatanForm(row.tanggapan ?? "");
+        } else if ("catatan_admin" in data) {
+          setCatatanFieldName("catatan_admin");
+          setCatatanForm(row.catatan_admin ?? "");
+        } else {
+          setCatatanFieldName("tanggapan");
+          setCatatanForm(row.tanggapan ?? row.catatan_admin ?? "");
+        }
+      } catch {
+        if (!active) return;
+        setErrorMsg("Terjadi kesalahan jaringan saat mengambil data laporan.");
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
       }
-
-      const row: AdminLaporanDetail = {
-        ...(data as AdminLaporanDetail),
-        kategori: kategoriData,
-      };
-
-      setLaporan(row);
-      setStatusForm(row.status || "baru");
-
-      if ("tanggapan" in data) {
-        setCatatanFieldName("tanggapan");
-        setCatatanForm(row.tanggapan ?? "");
-      } else if ("catatan_admin" in data) {
-        setCatatanFieldName("catatan_admin");
-        setCatatanForm(row.catatan_admin ?? "");
-      } else {
-        setCatatanFieldName("tanggapan");
-        setCatatanForm(row.tanggapan ?? row.catatan_admin ?? "");
-      }
-    } catch {
-      setErrorMsg("Terjadi kesalahan jaringan saat mengambil data laporan.");
-    } finally {
-      setLoading(false);
     }
-  }, [laporanId]);
 
-  useEffect(() => {
-    fetchDetail();
-  }, [fetchDetail]);
+    void runFetch();
+    return () => {
+      active = false;
+    };
+  }, [laporanId, retryCount]);
 
   async function handleSave(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -185,7 +198,6 @@ export default function KelolaDetailLaporanAdminPage() {
         .select("*")
         .single();
 
-      // Jika kolom catatan_admin yang tersedia di skema dan tanggapan ditolak
       if (error && catatanFieldName === "tanggapan") {
         const fallbackRes = await supabasePublic
           .from("laporan")
@@ -301,7 +313,7 @@ export default function KelolaDetailLaporanAdminPage() {
         <div className="mt-5 flex justify-center gap-3">
           <button
             type="button"
-            onClick={fetchDetail}
+            onClick={() => setRetryCount((c) => c + 1)}
             className="rounded-xl bg-pink-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-pink-700"
           >
             Coba Lagi
@@ -342,7 +354,6 @@ export default function KelolaDetailLaporanAdminPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      {/* Bar Navigasi Atas */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/admin/laporan"
@@ -364,7 +375,6 @@ export default function KelolaDetailLaporanAdminPage() {
         </div>
       </div>
 
-      {/* Ringkasan Detail Laporan */}
       <article className="space-y-5 rounded-3xl border border-pink-200/90 bg-white/95 p-6 shadow-sm sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-pink-100 pb-5">
           <div className="space-y-1.5">
@@ -432,7 +442,6 @@ export default function KelolaDetailLaporanAdminPage() {
         </div>
       </article>
 
-      {/* Form Penanganan Admin */}
       <form
         onSubmit={handleSave}
         className="space-y-5 rounded-3xl border border-pink-200/90 bg-white/95 p-6 shadow-sm sm:p-8"
